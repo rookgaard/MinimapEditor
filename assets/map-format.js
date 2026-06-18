@@ -11,6 +11,15 @@
   const TILE_COUNT = SECTOR_SIZE * SECTOR_SIZE;
   const DATA_SIZE = TILE_COUNT * 2;
   const FILE_PATTERN = /^(\d{3})(\d{3})(\d{2})\.map$/i;
+  const OTMM_SIGNATURE = 0x4d4d544f;
+  const OTMM_VERSION = 1;
+  const OTMM_BLOCK_SIZE = 64;
+  const OTMM_TILE_BYTES = 3;
+  const OTMM_BLOCK_BYTES = OTMM_BLOCK_SIZE * OTMM_BLOCK_SIZE * OTMM_TILE_BYTES;
+  const OTMM_FLAG_SEEN = 1;
+  const OTMM_FLAG_NOT_PATHABLE = 2;
+  const OTMM_FLAG_NOT_WALKABLE = 4;
+  const OTMM_FLAG_EMPTY = 8;
   const COMMENT_DECODER = new TextDecoder("windows-1250");
   const WINDOWS_1250_EXTRA = new Map([
     ["Ą", 0xa5], ["ą", 0xb9], ["Ć", 0xc6], ["ć", 0xe6],
@@ -156,12 +165,19 @@
       throw new Error(`Invalid map size: ${bytes.byteLength}; expected at least ${DATA_SIZE} bytes.`);
     }
 
+    const colors = new Uint8Array(bytes.subarray(0, TILE_COUNT));
+    const speeds = new Uint8Array(bytes.subarray(TILE_COUNT, DATA_SIZE));
     const markerData = parseMarkerSection(bytes.slice(DATA_SIZE), metadata.z);
     return {
       ...metadata,
-      colors: bytes.slice(0, TILE_COUNT),
-      speeds: bytes.slice(TILE_COUNT, DATA_SIZE),
+      colors,
+      speeds,
+      otmmFlags: deriveOtmmFlags(colors, speeds),
+      otmmColors: deriveOtmmColors(colors, speeds),
+      otmmSpeeds: deriveOtmmSpeeds(speeds),
+      otmmBlocks: new Set(),
       ...markerData,
+      sourceFormat: "map",
       dirty: false
     };
   }
@@ -219,6 +235,26 @@
     if (changes.speed !== undefined) {
       sector.speeds[index] = changes.speed;
     }
+    if (sector.otmmFlags) {
+      if (sector.colors[index] === 0 && sector.speeds[index] === 250 && changes.color === undefined) {
+        sector.otmmFlags[index] = 0;
+      } else if (sector.speeds[index] === 255) {
+        sector.otmmFlags[index] = OTMM_FLAG_SEEN | OTMM_FLAG_NOT_PATHABLE | OTMM_FLAG_NOT_WALKABLE;
+      } else {
+        sector.otmmFlags[index] = OTMM_FLAG_SEEN;
+      }
+    }
+    if (sector.otmmColors && changes.color !== undefined) {
+      sector.otmmColors[index] = changes.color;
+    }
+    if (sector.otmmSpeeds && changes.speed !== undefined) {
+      sector.otmmSpeeds[index] = changes.speed === 255 || changes.speed === 250
+        ? 10
+        : Math.max(1, Math.min(255, Math.ceil(changes.speed / 10)));
+    }
+    if (sector.otmmBlocks) {
+      sector.otmmBlocks.add(`${Math.floor(localX / OTMM_BLOCK_SIZE)}:${Math.floor(localY / OTMM_BLOCK_SIZE)}`);
+    }
     sector.dirty = true;
     return index;
   }
@@ -245,11 +281,256 @@
     return "walkable";
   }
 
+  function deriveOtmmFlags(colors, speeds) {
+    const flags = new Uint8Array(TILE_COUNT);
+    for (let index = 0; index < TILE_COUNT; index += 1) {
+      if (colors[index] === 0 && speeds[index] === 250) {
+        flags[index] = 0;
+      } else if (speeds[index] === 255) {
+        flags[index] = OTMM_FLAG_SEEN | OTMM_FLAG_NOT_PATHABLE | OTMM_FLAG_NOT_WALKABLE;
+      } else {
+        flags[index] = OTMM_FLAG_SEEN;
+      }
+    }
+    return flags;
+  }
+
+  function deriveOtmmColors(colors, speeds) {
+    const output = new Uint8Array(colors);
+    for (let index = 0; index < TILE_COUNT; index += 1) {
+      if (colors[index] === 0 && speeds[index] === 250) {
+        output[index] = 255;
+      }
+    }
+    return output;
+  }
+
+  function deriveOtmmSpeeds(speeds) {
+    const output = new Uint8Array(TILE_COUNT);
+    for (let index = 0; index < TILE_COUNT; index += 1) {
+      output[index] = speeds[index] === 255 || speeds[index] === 250
+        ? 10
+        : Math.max(1, Math.min(255, Math.ceil(speeds[index] / 10)));
+    }
+    return output;
+  }
+
+  async function transformDeflate(bytes, mode) {
+    const Stream = mode === "compress" ? CompressionStream : DecompressionStream;
+    if (typeof Stream !== "function") {
+      throw new Error(`${mode === "compress" ? "Compression" : "Decompression"}Stream is not supported by this browser.`);
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new Stream("deflate"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  async function parseOtmm(buffer, metadata) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.length < 14 || view.getUint32(0, true) !== OTMM_SIGNATURE) {
+      throw new Error("Invalid OTMM file.");
+    }
+    const start = view.getUint16(4, true);
+    const version = view.getUint16(6, true);
+    if (version !== OTMM_VERSION) {
+      throw new Error(`Unsupported OTMM version: ${version}.`);
+    }
+    const descriptionLength = view.getUint16(12, true);
+    if (14 + descriptionLength > bytes.length || start > bytes.length) {
+      throw new Error("Invalid OTMM header.");
+    }
+
+    const sectors = new Map();
+    let offset = start;
+    while (offset + 5 <= bytes.length) {
+      const blockX = view.getUint16(offset, true);
+      const blockY = view.getUint16(offset + 2, true);
+      const z = view.getUint8(offset + 4);
+      offset += 5;
+      if (blockX === 0xffff || blockY === 0xffff || z > 15) {
+        break;
+      }
+      if (offset + 2 > bytes.length) {
+        throw new Error("Truncated OTMM block length.");
+      }
+      const compressedLength = view.getUint16(offset, true);
+      offset += 2;
+      if (offset + compressedLength > bytes.length) {
+        throw new Error("Truncated OTMM block.");
+      }
+      const block = await transformDeflate(bytes.slice(offset, offset + compressedLength), "decompress");
+      offset += compressedLength;
+      if (block.length !== OTMM_BLOCK_BYTES) {
+        throw new Error("Invalid OTMM block size.");
+      }
+
+      const sectorX = Math.floor(blockX / SECTOR_SIZE);
+      const sectorY = Math.floor(blockY / SECTOR_SIZE);
+      const key = `${sectorX}:${sectorY}:${z}`;
+      let sector = sectors.get(key);
+      if (!sector) {
+        const name = formatFilename(sectorX, sectorY, z);
+        sector = {
+          ...metadata,
+          name,
+          sectorX,
+          sectorY,
+          z,
+          colors: new Uint8Array(TILE_COUNT),
+          speeds: new Uint8Array(TILE_COUNT).fill(250),
+          otmmFlags: new Uint8Array(TILE_COUNT),
+          otmmColors: new Uint8Array(TILE_COUNT).fill(255),
+          otmmSpeeds: new Uint8Array(TILE_COUNT).fill(10),
+          otmmBlocks: new Set(),
+          markers: [],
+          markerSection: false,
+          markerTrailing: new Uint8Array(),
+          sourceFormat: "otmm",
+          dirty: false
+        };
+        sectors.set(key, sector);
+      }
+      sector.otmmBlocks.add(`${Math.floor((blockX % SECTOR_SIZE) / OTMM_BLOCK_SIZE)}:${Math.floor((blockY % SECTOR_SIZE) / OTMM_BLOCK_SIZE)}`);
+
+      for (let y = 0; y < OTMM_BLOCK_SIZE; y += 1) {
+        for (let x = 0; x < OTMM_BLOCK_SIZE; x += 1) {
+          const blockIndex = (y * OTMM_BLOCK_SIZE + x) * OTMM_TILE_BYTES;
+          const flags = block[blockIndex];
+          const color = block[blockIndex + 1];
+          const speed = block[blockIndex + 2];
+          const worldX = blockX + x;
+          const worldY = blockY + y;
+          const localX = worldX - sectorX * SECTOR_SIZE;
+          const localY = worldY - sectorY * SECTOR_SIZE;
+          const index = tileIndex(localX, localY);
+          sector.otmmFlags[index] = flags;
+          sector.otmmColors[index] = color;
+          sector.otmmSpeeds[index] = speed;
+          if ((flags & OTMM_FLAG_EMPTY) || (!(flags & OTMM_FLAG_SEEN) && color === 255)) {
+            sector.colors[index] = 0;
+            sector.speeds[index] = 250;
+          } else {
+            sector.colors[index] = color === 255 ? 0 : color;
+            sector.speeds[index] = flags & (OTMM_FLAG_NOT_PATHABLE | OTMM_FLAG_NOT_WALKABLE)
+              ? 255
+              : Math.min(250, Math.max(1, speed) * 10);
+          }
+        }
+      }
+    }
+    return [...sectors.values()];
+  }
+
+  function buildOtmmBlock(sectors, blockX, blockY, z) {
+    const block = new Uint8Array(OTMM_BLOCK_BYTES);
+    for (let y = 0; y < OTMM_BLOCK_SIZE; y += 1) {
+      for (let x = 0; x < OTMM_BLOCK_SIZE; x += 1) {
+        const worldX = blockX + x;
+        const worldY = blockY + y;
+        const sectorX = Math.floor(worldX / SECTOR_SIZE);
+        const sectorY = Math.floor(worldY / SECTOR_SIZE);
+        const sector = sectors.get(`${sectorX}:${sectorY}:${z}`);
+        const blockIndex = (y * OTMM_BLOCK_SIZE + x) * OTMM_TILE_BYTES;
+        if (!sector) {
+          block[blockIndex] = OTMM_FLAG_EMPTY;
+          block[blockIndex + 1] = 255;
+          block[blockIndex + 2] = 1;
+          continue;
+        }
+        const index = tileIndex(worldX % SECTOR_SIZE, worldY % SECTOR_SIZE);
+        let flags = sector.otmmFlags?.[index] ?? 0;
+        const color = sector.otmmColors?.[index] ?? sector.colors[index];
+        const speed = sector.otmmSpeeds?.[index] ?? 10;
+        block[blockIndex] = flags;
+        block[blockIndex + 1] = color;
+        block[blockIndex + 2] = speed;
+      }
+    }
+    return block;
+  }
+
+  async function serializeOtmm(sectorList, options = {}) {
+    const onProgress = typeof options.onProgress === "function" ? options.onProgress : () => {};
+    const sectors = new Map(sectorList.map((sector) => [
+      `${sector.sectorX}:${sector.sectorY}:${sector.z}`,
+      sector
+    ]));
+    const blocks = [];
+    const totalBlocks = sectorList.length * 16;
+    let processedBlocks = 0;
+    onProgress(0, totalBlocks);
+    for (const sector of sectorList) {
+      const baseX = sector.sectorX * SECTOR_SIZE;
+      const baseY = sector.sectorY * SECTOR_SIZE;
+      for (let offsetY = 0; offsetY < SECTOR_SIZE; offsetY += OTMM_BLOCK_SIZE) {
+        for (let offsetX = 0; offsetX < SECTOR_SIZE; offsetX += OTMM_BLOCK_SIZE) {
+          const blockKey = `${offsetX / OTMM_BLOCK_SIZE}:${offsetY / OTMM_BLOCK_SIZE}`;
+          if (sector.sourceFormat === "otmm" && !sector.otmmBlocks.has(blockKey)) {
+            processedBlocks += 1;
+            onProgress(processedBlocks, totalBlocks);
+            continue;
+          }
+          const blockX = baseX + offsetX;
+          const blockY = baseY + offsetY;
+          const data = buildOtmmBlock(sectors, blockX, blockY, sector.z);
+          let hasData = false;
+          for (let index = 0; index < data.length; index += OTMM_TILE_BYTES) {
+            const flags = data[index];
+            const color = data[index + 1];
+            const speed = data[index + 2];
+            const isDefault = flags === 0 && color === 255 && speed === 10;
+            const isEmpty = flags === OTMM_FLAG_EMPTY && color === 255 && speed === 1;
+            if (!isDefault && !isEmpty) {
+              hasData = true;
+              break;
+            }
+          }
+          if (!hasData && sector.sourceFormat !== "otmm") {
+            processedBlocks += 1;
+            onProgress(processedBlocks, totalBlocks);
+            continue;
+          }
+          const compressed = await transformDeflate(data, "compress");
+          blocks.push({ x: blockX, y: blockY, z: sector.z, compressed });
+          processedBlocks += 1;
+          onProgress(processedBlocks, totalBlocks);
+        }
+      }
+    }
+
+    const description = new TextEncoder().encode("OTMM 1.0");
+    const headerSize = 14 + description.length;
+    const totalSize = headerSize + blocks.reduce((total, block) => total + 7 + block.compressed.length, 0) + 5;
+    const output = new Uint8Array(totalSize);
+    const view = new DataView(output.buffer);
+    view.setUint32(0, OTMM_SIGNATURE, true);
+    view.setUint16(4, headerSize, true);
+    view.setUint16(6, OTMM_VERSION, true);
+    view.setUint32(8, 0, true);
+    view.setUint16(12, description.length, true);
+    output.set(description, 14);
+    let offset = headerSize;
+    for (const block of blocks) {
+      view.setUint16(offset, block.x, true);
+      view.setUint16(offset + 2, block.y, true);
+      view.setUint8(offset + 4, block.z);
+      view.setUint16(offset + 5, block.compressed.length, true);
+      output.set(block.compressed, offset + 7);
+      offset += 7 + block.compressed.length;
+    }
+    view.setUint16(offset, 0xffff, true);
+    view.setUint16(offset + 2, 0xffff, true);
+    view.setUint8(offset + 4, 0xff);
+    return output;
+  }
+
   return Object.freeze({
     SECTOR_SIZE,
     TILE_COUNT,
     DATA_SIZE,
     FILE_PATTERN,
+    OTMM_SIGNATURE,
+    OTMM_VERSION,
     parseFilename,
     formatFilename,
     tileIndex,
@@ -260,6 +541,8 @@
     encodeComment,
     parseMap,
     serializeMap,
+    parseOtmm,
+    serializeOtmm,
     getTile,
     setTile,
     worldToSector,

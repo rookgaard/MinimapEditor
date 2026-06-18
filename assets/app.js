@@ -18,6 +18,8 @@
     floors: [],
     floor: null,
     directoryHandle: null,
+    otmmHandle: null,
+    otmmName: "minimap.otmm",
     folderName: "",
     zoom: 1,
     offsetX: 0,
@@ -86,6 +88,15 @@
     sector.context = sectorContext;
   }
 
+  function releaseFloorCanvases(floor) {
+    for (const sector of state.sectors.values()) {
+      if (sector.z === floor) {
+        delete sector.canvas;
+        delete sector.context;
+      }
+    }
+  }
+
   function updateSectorPixel(sector, localX, localY) {
     const rgb = Format.decodeColor(Format.getTile(sector, localX, localY).color);
     sector.context.fillStyle = `rgb(${rgb.r} ${rgb.g} ${rgb.b})`;
@@ -122,6 +133,9 @@
     context.scale(state.zoom, state.zoom);
 
     for (const sector of currentSectors()) {
+      if (!sector.canvas) {
+        makeSectorCanvas(sector);
+      }
       const worldX = sector.sectorX * Format.SECTOR_SIZE;
       const worldY = sector.sectorY * Format.SECTOR_SIZE;
       context.drawImage(sector.canvas, worldX, worldY);
@@ -308,12 +322,41 @@
     $("#folder-name").text(state.folderName || "—");
     $("#sector-count").text(state.sectors.size);
     $("#dirty-count").text(dirty);
-    $("#save-all, #export-current, #apply-fog").prop("disabled", state.sectors.size === 0);
+    $("#save-all, #export-maps, #export-otmm, #apply-fog").prop("disabled", state.sectors.size === 0);
   }
 
   function log(message, level) {
     const entry = $("<div>").addClass(level || "info").text(message);
     $("#log").prepend(entry);
+  }
+
+  function showLoader(title) {
+    $("#loader-title").text(title);
+    $("#loader-status").text("Preparing map data...");
+    $("#loader-progress").val(0);
+    $("#loader").prop("hidden", false);
+  }
+
+  function updateLoader(processed, total) {
+    const percent = total ? Math.round(processed / total * 100) : 0;
+    $("#loader-progress").val(percent);
+    $("#loader-status").text(`Compressing blocks: ${processed} / ${total} (${percent}%)`);
+  }
+
+  function hideLoader() {
+    $("#loader").prop("hidden", true);
+  }
+
+  async function createOtmm(title) {
+    showLoader(title);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    try {
+      return await Format.serializeOtmm([...state.sectors.values()], {
+        onProgress: updateLoader
+      });
+    } finally {
+      hideLoader();
+    }
   }
 
   async function readMapFile(file, handle) {
@@ -326,14 +369,36 @@
       file,
       handle
     });
-    makeSectorCanvas(sector);
     return sector;
   }
 
   async function loadFiles(entries, folderName, directoryHandle) {
     state.sectors.clear();
     state.directoryHandle = directoryHandle || null;
+    state.otmmHandle = null;
+    state.otmmName = "minimap.otmm";
     state.folderName = folderName || "selected files";
+
+    const otmmEntries = entries.filter((entry) => entry.file.name.toLowerCase().endsWith(".otmm"));
+    for (const entry of otmmEntries) {
+      try {
+        const sectors = await Format.parseOtmm(await entry.file.arrayBuffer(), {
+          otmmFile: entry.file,
+          otmmHandle: entry.handle
+        });
+        for (const sector of sectors) {
+          state.sectors.set(sectorKey(sector.sectorX, sector.sectorY, sector.z), sector);
+        }
+        if (state.otmmName === "minimap.otmm") {
+          state.otmmName = entry.file.name;
+        }
+        if (!state.otmmHandle && entry.handle) {
+          state.otmmHandle = entry.handle;
+        }
+      } catch (error) {
+        log(`Could not read ${entry.file.name}: ${error.message}`, "error");
+      }
+    }
 
     const maps = entries.filter((entry) => Format.parseFilename(entry.file.name));
     const results = await Promise.allSettled(maps.map((entry) => readMapFile(entry.file, entry.handle)));
@@ -355,7 +420,7 @@
 
     if (state.sectors.size) {
       fitMap();
-      log(`Loaded ${state.sectors.size} sectors across ${state.floors.length} floors.`);
+      log(`Loaded ${state.sectors.size} sectors across ${state.floors.length} floors from ${maps.length} .map and ${otmmEntries.length} .otmm files.`);
     } else {
       log("No files matching the 12312507.map naming format were found.", "error");
     }
@@ -373,8 +438,12 @@
     if (!state.floors.includes(floor)) {
       return;
     }
+    const previousFloor = state.floor;
     state.floor = floor;
     state.selected = null;
+    if (previousFloor !== floor) {
+      releaseFloorCanvases(previousFloor);
+    }
     $("#floor-select").val(floor);
     updateFloorButtons();
     render();
@@ -426,8 +495,22 @@
   async function saveAll() {
     const dirty = [...state.sectors.values()].filter((sector) => sector.dirty);
     try {
-      for (const sector of dirty) {
+      for (const sector of dirty.filter((item) => item.sourceFormat === "map")) {
         await saveSector(sector);
+      }
+      const dirtyOtmm = dirty.filter((sector) => sector.sourceFormat === "otmm");
+      if (dirtyOtmm.length) {
+        const bytes = await createOtmm("Saving OTMM");
+        if (state.otmmHandle) {
+          const writable = await state.otmmHandle.createWritable();
+          await writable.write(bytes);
+          await writable.close();
+        } else {
+          downloadBlob(bytes, state.otmmName || "minimap.otmm", "application/octet-stream");
+        }
+        for (const sector of dirty.filter((item) => item.sourceFormat === "otmm")) {
+          sector.dirty = false;
+        }
       }
       updateStats();
       log(dirty.length ? "Changes saved." : "No changes to save.");
@@ -448,13 +531,45 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function exportCurrentSector() {
-    if (!state.selected) {
-      log("Select a tile within a sector first.", "error");
-      return;
+  async function exportMaps() {
+    showLoader("Exporting .map ZIP");
+    try {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const zip = new JSZip();
+      const sectors = [...state.sectors.values()];
+      sectors.forEach((sector, index) => {
+        zip.file(sector.name, Format.serializeMap(sector), { binary: true });
+        const percent = Math.round((index + 1) / sectors.length * 25);
+        $("#loader-progress").val(percent);
+        $("#loader-status").text(`Adding map files: ${index + 1} / ${sectors.length}`);
+      });
+      const archive = await zip.generateAsync({
+        type: "blob",
+        compression: "DEFLATE",
+        compressionOptions: { level: 6 },
+        mimeType: "application/zip"
+      }, (metadata) => {
+        const percent = 25 + Math.round(metadata.percent * 0.75);
+        $("#loader-progress").val(percent);
+        $("#loader-status").text(`Compressing ${metadata.currentFile || "archive"} (${percent}%)`);
+      });
+      downloadBlob(archive, "Automap.zip", "application/zip");
+      log(`Exported ${state.sectors.size} .map files to Automap.zip.`);
+    } catch (error) {
+      log(`.map ZIP export failed: ${error.message}`, "error");
+    } finally {
+      hideLoader();
     }
-    const sector = state.selected.sector;
-    downloadBlob(Format.serializeMap(sector), sector.name, "application/octet-stream");
+  }
+
+  async function exportOtmm() {
+    try {
+      const bytes = await createOtmm("Exporting OTMM");
+      downloadBlob(bytes, state.otmmName || "minimap.otmm", "application/octet-stream");
+      log(`Exported ${state.sectors.size} sectors to ${state.otmmName || "minimap.otmm"}.`);
+    } catch (error) {
+      log(`OTMM export failed: ${error.message}`, "error");
+    }
   }
 
   function applyFogOfWar() {
@@ -472,8 +587,10 @@
           if (sector.colors[index] === YELLOW_COLOR || sector.colors[index] === BLACK_COLOR) {
             continue;
           }
-          sector.colors[index] = BLACK_COLOR;
-          updateSectorPixel(sector, localX, localY);
+          Format.setTile(sector, localX, localY, { color: BLACK_COLOR });
+          if (sector.canvas) {
+            updateSectorPixel(sector, localX, localY);
+          }
           sectorChanged = true;
           changedTiles += 1;
         }
@@ -594,8 +711,7 @@
   }
 
   function jumpToMarker(marker) {
-    state.floor = marker.z;
-    $("#floor-select").val(marker.z);
+    setFloor(marker.z);
     state.offsetX = canvas.clientWidth / 2 - (marker.x + 0.5) * state.zoom;
     state.offsetY = canvas.clientHeight / 2 - (marker.y + 0.5) * state.zoom;
     selectTile(marker);
@@ -666,7 +782,8 @@
       this.value = "";
     });
     $("#save-all").on("click", saveAll);
-    $("#export-current").on("click", exportCurrentSector);
+    $("#export-maps").on("click", exportMaps);
+    $("#export-otmm").on("click", exportOtmm);
     $("#apply-fog").on("click", applyFogOfWar);
     $("#fit-map").on("click", fitMap);
     $("#zoom-in").on("click", () => setZoom(state.zoom * 2, canvas.clientWidth / 2, canvas.clientHeight / 2));
@@ -780,6 +897,6 @@
     state.resizeObserver = new ResizeObserver(resizeCanvas);
     state.resizeObserver.observe(canvas.parentElement);
     canvas.dataset.tool = state.tool;
-    log("Ready. Open a folder containing .map files.");
+    log("Ready. Open .map or .otmm minimap files.");
   });
 })(jQuery, TibiaMapFormat);

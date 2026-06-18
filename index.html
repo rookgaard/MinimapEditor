@@ -9,6 +9,7 @@
   <link rel="icon" type="image/png" href="assets/favicon.png" sizes="64x64">
   <link rel="stylesheet" href="assets/styles.css">
   <script defer src="assets/jquery-4.0.0.min.js"></script>
+  <script defer src="assets/jszip-3.10.1.min.js"></script>
   <script defer src="assets/map-format.js"></script>
   <script defer src="assets/app.js"></script>
 </head>
@@ -20,9 +21,10 @@
     <div class="file-actions">
       <button id="open-directory" class="primary">Open map folder</button>
       <label class="button secondary" for="directory-input">Choose files</label>
-      <input id="directory-input" type="file" accept=".map" webkitdirectory multiple>
+      <input id="directory-input" type="file" accept=".map,.otmm" multiple>
       <button id="save-all" disabled>Save changes</button>
-      <button id="export-current" disabled>Export sector</button>
+      <button id="export-maps" disabled>Export .map ZIP</button>
+      <button id="export-otmm" disabled>Export .otmm</button>
       <button id="apply-fog" disabled>Fog of war</button>
     </div>
   </header>
@@ -87,8 +89,8 @@
     <section class="canvas-panel">
       <canvas id="map-canvas" tabindex="0" aria-label="Edited minimap"></canvas>
       <div id="empty-state">
-        <strong>Open an Automap folder</strong>
-        <span>Supported names: XXXYYYZZ.map</span>
+        <strong>Open minimap files</strong>
+        <span>Supported formats: .map and .otmm</span>
       </div>
       <div class="canvas-controls">
         <button id="zoom-out" title="Zoom out">−</button>
@@ -142,5 +144,14 @@
       </div>
     </form>
   </dialog>
+
+  <div id="loader" class="loader" hidden aria-live="polite" aria-busy="true">
+    <div class="loader-card">
+      <div class="loader-spinner" aria-hidden="true"></div>
+      <strong id="loader-title">Saving OTMM</strong>
+      <span id="loader-status">Preparing map data...</span>
+      <progress id="loader-progress" max="100" value="0"></progress>
+    </div>
+  </div>
 </body>
 </html>
