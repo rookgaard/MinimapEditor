@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Tibia Minimap Editor</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="assets/favicon.png" sizes="64x64">
+  <link rel="stylesheet" href="assets/styles.css">
+  <script defer src="assets/jquery-4.0.0.min.js"></script>
+  <script defer src="assets/map-format.js"></script>
+  <script defer src="assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Tibia Minimap Editor</h1>
+    </div>
+    <div class="file-actions">
+      <button id="open-directory" class="primary">Open map folder</button>
+      <label class="button secondary" for="directory-input">Choose files</label>
+      <input id="directory-input" type="file" accept=".map" webkitdirectory multiple>
+      <button id="save-all" disabled>Save changes</button>
+      <button id="export-current" disabled>Export sector</button>
+      <button id="apply-fog" disabled>Fog of war</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar left-sidebar">
+      <section>
+        <h2>Map</h2>
+        <dl class="stats">
+          <div><dt>Folder</dt><dd id="folder-name">—</dd></div>
+          <div><dt>Sectors</dt><dd id="sector-count">0</dd></div>
+          <div><dt>Modified</dt><dd id="dirty-count">0</dd></div>
+        </dl>
+      </section>
+
+      <section>
+        <label for="floor-select">Floor Z</label>
+        <div class="floor-controls">
+          <select id="floor-select" disabled></select>
+          <button id="floor-up" type="button" title="Move up to a lower Z level" disabled>+</button>
+          <button id="floor-down" type="button" title="Move down to a higher Z level" disabled>−</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Tool</h2>
+        <div class="tool-grid" role="group" aria-label="Editing tools">
+          <button class="tool active" data-tool="inspect">Inspect</button>
+          <button class="tool" data-tool="pan">Pan</button>
+          <button class="tool" data-tool="paint">Paint</button>
+          <button class="tool" data-tool="marker">Marker</button>
+        </div>
+      </section>
+
+      <section id="paint-controls">
+        <h2>Tile properties</h2>
+        <label>Tibia color <output id="color-output">40</output></label>
+        <input id="color-value" type="hidden" value="40">
+        <div id="common-colors" class="swatches" aria-label="Common map colors"></div>
+
+        <label for="speed-value">Movement cost <output id="speed-output">100</output></label>
+        <input id="speed-value" type="range" min="0" max="255" value="100">
+        <div class="quick-values">
+          <button data-speed="100">100</button>
+          <button data-speed="120">120</button>
+          <button data-speed="250">250</button>
+          <button data-speed="255">Blocked</button>
+        </div>
+        <label class="check-row">
+          <input id="paint-color" type="checkbox" checked>
+          Change color
+        </label>
+        <label class="check-row">
+          <input id="paint-speed" type="checkbox" checked>
+          Change movement cost
+        </label>
+        <label for="brush-size">Brush size <output id="brush-size-output">1 × 1</output></label>
+        <input id="brush-size" type="range" min="1" max="32" value="1">
+      </section>
+    </aside>
+
+    <section class="canvas-panel">
+      <canvas id="map-canvas" tabindex="0" aria-label="Edited minimap"></canvas>
+      <div id="empty-state">
+        <strong>Open an Automap folder</strong>
+        <span>Supported names: XXXYYYZZ.map</span>
+      </div>
+      <div class="canvas-controls">
+        <button id="zoom-out" title="Zoom out">−</button>
+        <span id="zoom-label">100%</span>
+        <button id="zoom-in" title="Zoom in">+</button>
+        <button id="fit-map">Fit</button>
+      </div>
+      <div id="coordinates">X — · Y — · Z —</div>
+    </section>
+
+    <aside class="sidebar right-sidebar">
+      <section>
+        <h2>Selected tile</h2>
+        <dl class="stats selected-tile">
+          <div><dt>Position</dt><dd id="selected-position">—</dd></div>
+          <div><dt>Sector</dt><dd id="selected-sector">—</dd></div>
+          <div><dt>Color</dt><dd id="selected-color">—</dd></div>
+          <div><dt>RGB</dt><dd id="selected-rgb">—</dd></div>
+          <div><dt>Cost</dt><dd id="selected-speed">—</dd></div>
+          <div><dt>Status</dt><dd id="selected-status">—</dd></div>
+        </dl>
+      </section>
+
+      <section>
+        <div class="section-heading">
+          <h2>Markers</h2>
+        </div>
+        <p class="hint">Markers are read from and written directly to the native .map files.</p>
+        <div id="marker-list" class="marker-list"></div>
+      </section>
+
+      <section>
+        <h2>Log</h2>
+        <div id="log" class="log" aria-live="polite"></div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="marker-dialog">
+    <form method="dialog">
+      <h2 id="marker-dialog-title">Add marker</h2>
+      <p id="marker-position"></p>
+      <label for="marker-label">Comment (optional)</label>
+      <input id="marker-label" maxlength="99" autocomplete="off">
+      <label>Symbol</label>
+      <div id="marker-icons" class="marker-icons" role="radiogroup" aria-label="Marker symbol"></div>
+      <input id="marker-icon" type="hidden" value="0">
+      <div class="dialog-actions">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button id="confirm-marker" class="primary" value="default">Add</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
