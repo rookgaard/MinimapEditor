@@ -256,6 +256,10 @@
     if ($("#paint-speed").prop("checked")) {
       changes.speed = Number($("#speed-value").val());
     }
+    if (changes.color === BLACK_COLOR) {
+      changes.speed = 250;
+      changes.clearInfo = true;
+    }
     if (!Object.keys(changes).length) {
       return;
     }

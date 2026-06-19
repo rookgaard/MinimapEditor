@@ -229,14 +229,17 @@
 
   function setTile(sector, localX, localY, changes) {
     const index = tileIndex(localX, localY);
+    const clearInfo = changes.clearInfo === true;
     if (changes.color !== undefined) {
       sector.colors[index] = changes.color;
     }
-    if (changes.speed !== undefined) {
+    if (clearInfo) {
+      sector.speeds[index] = 250;
+    } else if (changes.speed !== undefined) {
       sector.speeds[index] = changes.speed;
     }
     if (sector.otmmFlags) {
-      if (sector.colors[index] === 0 && sector.speeds[index] === 250 && changes.color === undefined) {
+      if (clearInfo || (sector.colors[index] === 0 && sector.speeds[index] === 250 && changes.color === undefined)) {
         sector.otmmFlags[index] = 0;
       } else if (sector.speeds[index] === 255) {
         sector.otmmFlags[index] = OTMM_FLAG_SEEN | OTMM_FLAG_NOT_PATHABLE | OTMM_FLAG_NOT_WALKABLE;
@@ -244,13 +247,18 @@
         sector.otmmFlags[index] = OTMM_FLAG_SEEN;
       }
     }
-    if (sector.otmmColors && changes.color !== undefined) {
-      sector.otmmColors[index] = changes.color;
+    if (sector.otmmColors) {
+      if (clearInfo) {
+        sector.otmmColors[index] = 255;
+      } else if (changes.color !== undefined) {
+        sector.otmmColors[index] = changes.color;
+      }
     }
-    if (sector.otmmSpeeds && changes.speed !== undefined) {
-      sector.otmmSpeeds[index] = changes.speed === 255 || changes.speed === 250
+    if (sector.otmmSpeeds && (clearInfo || changes.speed !== undefined)) {
+      const speed = clearInfo ? 250 : changes.speed;
+      sector.otmmSpeeds[index] = speed === 255 || speed === 250
         ? 10
-        : Math.max(1, Math.min(255, Math.ceil(changes.speed / 10)));
+        : Math.max(1, Math.min(255, Math.ceil(speed / 10)));
     }
     if (sector.otmmBlocks) {
       sector.otmmBlocks.add(`${Math.floor(localX / OTMM_BLOCK_SIZE)}:${Math.floor(localY / OTMM_BLOCK_SIZE)}`);
