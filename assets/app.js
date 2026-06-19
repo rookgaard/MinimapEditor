@@ -2,6 +2,7 @@
   "use strict";
 
   const COMMON_COLORS = [0, 12, 24, 40, 86, 114, 129, 186, 210, 215];
+  const REMOVABLE_BLOCKED_COLORS = new Set([24, 121, 129, 207]);
   const BLACK_COLOR = 0;
   const YELLOW_COLOR = 210;
   const MARKER_ICON_SIZE = 11;
@@ -326,7 +327,8 @@
     $("#folder-name").text(state.folderName || "—");
     $("#sector-count").text(state.sectors.size);
     $("#dirty-count").text(dirty);
-    $("#save-all, #export-maps, #export-otmm, #apply-fog").prop("disabled", state.sectors.size === 0);
+    $("#save-all, #export-maps, #export-otmm, #apply-fog, #remove-blocked")
+      .prop("disabled", state.sectors.size === 0);
   }
 
   function log(message, level) {
@@ -614,6 +616,35 @@
     log(`Fog of war applied to ${changedTiles} tiles across ${changedSectors} sectors.`);
   }
 
+  function removeBlocked() {
+    let changedSectors = 0;
+    let changedTiles = 0;
+
+    for (const sector of state.sectors.values()) {
+      let sectorChanged = false;
+      for (let localX = 0; localX < Format.SECTOR_SIZE; localX += 1) {
+        for (let localY = 0; localY < Format.SECTOR_SIZE; localY += 1) {
+          const index = Format.tileIndex(localX, localY);
+          if (sector.speeds[index] !== 255 || !REMOVABLE_BLOCKED_COLORS.has(sector.colors[index])) {
+            continue;
+          }
+          Format.setTile(sector, localX, localY, { speed: 250 });
+          sectorChanged = true;
+          changedTiles += 1;
+        }
+      }
+      if (sectorChanged) {
+        changedSectors += 1;
+      }
+    }
+
+    updateStats();
+    if (state.selected) {
+      selectTile(state.selected);
+    }
+    log(`Removed blocked status from ${changedTiles} tiles across ${changedSectors} sectors.`);
+  }
+
   function openMarkerDialog(position) {
     const tile = tileAt(position.x, position.y, position.z);
     if (!tile) {
@@ -789,6 +820,7 @@
     $("#export-maps").on("click", exportMaps);
     $("#export-otmm").on("click", exportOtmm);
     $("#apply-fog").on("click", applyFogOfWar);
+    $("#remove-blocked").on("click", removeBlocked);
     $("#fit-map").on("click", fitMap);
     $("#zoom-in").on("click", () => setZoom(state.zoom * 2, canvas.clientWidth / 2, canvas.clientHeight / 2));
     $("#zoom-out").on("click", () => setZoom(state.zoom / 2, canvas.clientWidth / 2, canvas.clientHeight / 2));
