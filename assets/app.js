@@ -5,6 +5,8 @@
   const REMOVABLE_BLOCKED_COLORS = new Set([24, 121, 129, 207]);
   const BLACK_COLOR = 0;
   const YELLOW_COLOR = 210;
+  const REFERENCE_FLOOR = 7;
+  const REFERENCE_FLOOR_OPACITY = 0.16;
   const MARKER_ICON_SIZE = 11;
   const MARKER_ICON_COUNT = 14;
   const canvas = document.getElementById("map-canvas");
@@ -89,11 +91,38 @@
     sector.context = sectorContext;
   }
 
+  function makeReferenceCanvas(sector, referenceSector) {
+    const referenceCanvas = document.createElement("canvas");
+    referenceCanvas.width = Format.SECTOR_SIZE;
+    referenceCanvas.height = Format.SECTOR_SIZE;
+    const referenceContext = referenceCanvas.getContext("2d");
+    const image = referenceContext.createImageData(Format.SECTOR_SIZE, Format.SECTOR_SIZE);
+
+    for (let localX = 0; localX < Format.SECTOR_SIZE; localX += 1) {
+      for (let localY = 0; localY < Format.SECTOR_SIZE; localY += 1) {
+        const sourceIndex = Format.tileIndex(localX, localY);
+        if (sector.colors[sourceIndex] !== BLACK_COLOR) {
+          continue;
+        }
+        const pixelIndex = (localY * Format.SECTOR_SIZE + localX) * 4;
+        const rgb = Format.decodeColor(referenceSector.colors[sourceIndex]);
+        image.data[pixelIndex] = rgb.r;
+        image.data[pixelIndex + 1] = rgb.g;
+        image.data[pixelIndex + 2] = rgb.b;
+        image.data[pixelIndex + 3] = 255;
+      }
+    }
+
+    referenceContext.putImageData(image, 0, 0);
+    sector.referenceCanvas = referenceCanvas;
+  }
+
   function releaseFloorCanvases(floor) {
     for (const sector of state.sectors.values()) {
       if (sector.z === floor) {
         delete sector.canvas;
         delete sector.context;
+        delete sector.referenceCanvas;
       }
     }
   }
@@ -102,6 +131,18 @@
     const rgb = Format.decodeColor(Format.getTile(sector, localX, localY).color);
     sector.context.fillStyle = `rgb(${rgb.r} ${rgb.g} ${rgb.b})`;
     sector.context.fillRect(localX, localY, 1, 1);
+    delete sector.referenceCanvas;
+    if (sector.z === REFERENCE_FLOOR) {
+      for (const candidate of state.sectors.values()) {
+        if (
+          candidate.z < REFERENCE_FLOOR
+          && candidate.sectorX === sector.sectorX
+          && candidate.sectorY === sector.sectorY
+        ) {
+          delete candidate.referenceCanvas;
+        }
+      }
+    }
   }
 
   function resizeCanvas() {
@@ -146,6 +187,28 @@
         context.lineWidth = 1 / state.zoom;
         context.strokeRect(worldX, worldY, Format.SECTOR_SIZE, Format.SECTOR_SIZE);
       }
+    }
+
+    if (state.floor >= 0 && state.floor < REFERENCE_FLOOR) {
+      context.save();
+      context.globalAlpha = REFERENCE_FLOOR_OPACITY;
+      for (const sector of currentSectors()) {
+        const referenceSector = state.sectors.get(
+          sectorKey(sector.sectorX, sector.sectorY, REFERENCE_FLOOR)
+        );
+        if (!referenceSector) {
+          continue;
+        }
+        if (!sector.referenceCanvas) {
+          makeReferenceCanvas(sector, referenceSector);
+        }
+        context.drawImage(
+          sector.referenceCanvas,
+          sector.sectorX * Format.SECTOR_SIZE,
+          sector.sectorY * Format.SECTOR_SIZE
+        );
+      }
+      context.restore();
     }
 
     if (state.zoom >= 8) {
