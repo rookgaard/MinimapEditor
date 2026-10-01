@@ -193,28 +193,25 @@
         ? marker.commentBytes
         : encodeComment(marker.label)
     ));
-    const markerSectionSize = sector.markerSection || markers.length
-      ? 4 + markers.length * 14 + comments.reduce((total, comment) => total + comment.length, 0)
-      : 0;
+    const markerSectionSize = 4 + markers.length * 14
+      + comments.reduce((total, comment) => total + comment.length, 0);
     const output = new Uint8Array(DATA_SIZE + markerSectionSize + markerTrailing.length);
     output.set(sector.colors, 0);
     output.set(sector.speeds, TILE_COUNT);
     let offset = DATA_SIZE;
-    if (markerSectionSize) {
-      const view = new DataView(output.buffer);
-      view.setUint32(offset, markers.length, true);
-      offset += 4;
-      markers.forEach((marker, index) => {
-        const comment = comments[index];
-        view.setInt32(offset, marker.x, true);
-        view.setInt32(offset + 4, marker.y, true);
-        view.setInt32(offset + 8, marker.icon, true);
-        view.setUint16(offset + 12, comment.length, true);
-        offset += 14;
-        output.set(comment, offset);
-        offset += comment.length;
-      });
-    }
+    const view = new DataView(output.buffer);
+    view.setUint32(offset, markers.length, true);
+    offset += 4;
+    markers.forEach((marker, index) => {
+      const comment = comments[index];
+      view.setInt32(offset, marker.x, true);
+      view.setInt32(offset + 4, marker.y, true);
+      view.setInt32(offset + 8, marker.icon, true);
+      view.setUint16(offset + 12, comment.length, true);
+      offset += 14;
+      output.set(comment, offset);
+      offset += comment.length;
+    });
     output.set(markerTrailing, offset);
     return output;
   }
