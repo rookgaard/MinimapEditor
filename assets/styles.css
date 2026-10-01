@@ -96,15 +96,22 @@ button:disabled {
 
 .file-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-#directory-input {
+#directory-input,
+#config-input {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
+}
+
+#config-import-label[hidden] {
+  display: none;
 }
 
 .workspace {

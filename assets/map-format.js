@@ -260,6 +260,7 @@
     if (sector.otmmBlocks) {
       sector.otmmBlocks.add(`${Math.floor(localX / OTMM_BLOCK_SIZE)}:${Math.floor(localY / OTMM_BLOCK_SIZE)}`);
     }
+    sector.tileDirty = true;
     sector.dirty = true;
     return index;
   }
@@ -274,6 +275,88 @@
       localX: x - sectorX * SECTOR_SIZE,
       localY: y - sectorY * SECTOR_SIZE
     };
+  }
+
+  function parseOtmlMarkers(text) {
+    const markers = [];
+    let skipped = 0;
+    let foundMinimap = false;
+    let foundFlags = false;
+    let minimapIndent = -1;
+    let flagsIndent = -1;
+    let markerIndent = -1;
+    let positionIndent = -1;
+    let current = null;
+
+    function finishMarker() {
+      if (!current) {
+        return;
+      }
+      const { x, y, z, icon, label } = current;
+      if (
+        Number.isInteger(x) && x >= 0 && x <= 65535 &&
+        Number.isInteger(y) && y >= 0 && y <= 65535 &&
+        Number.isInteger(z) && z >= 0 && z <= 15 &&
+        Number.isInteger(icon) && icon >= 0 && icon <= 19
+      ) {
+        markers.push({ x, y, z, icon: icon <= 13 ? icon : 9, label, otmlIcon: icon, source: "otml" });
+      } else {
+        skipped += 1;
+      }
+      current = null;
+    }
+
+    for (const line of String(text).replace(/^\uFEFF/, "").split(/\r?\n/)) {
+      const match = /^( *)([^:\s][^:]*):(?:[ \t]*(.*))?$/.exec(line);
+      if (!match) {
+        continue;
+      }
+      const indent = match[1].length;
+      const key = match[2].trim();
+      const value = (match[3] || "").trim();
+
+      if (indent === 0) {
+        finishMarker();
+        minimapIndent = key === "Minimap" ? 0 : -1;
+        flagsIndent = -1;
+        markerIndent = -1;
+        positionIndent = -1;
+        foundMinimap ||= key === "Minimap";
+      } else if (minimapIndent >= 0 && indent > minimapIndent) {
+        if (flagsIndent < 0 || indent <= flagsIndent) {
+          finishMarker();
+          flagsIndent = key === "flags" ? indent : -1;
+          markerIndent = -1;
+          positionIndent = -1;
+          foundFlags ||= key === "flags";
+        } else if (indent > flagsIndent) {
+          if (markerIndent < 0 || indent <= markerIndent) {
+            finishMarker();
+            markerIndent = /^\d+$/.test(key) ? indent : -1;
+            positionIndent = -1;
+            current = markerIndent >= 0 ? { label: "" } : null;
+          } else if (current) {
+            if (positionIndent >= 0 && indent > positionIndent) {
+              if (["x", "y", "z"].includes(key) && /^\d+$/.test(value)) {
+                current[key] = Number(value);
+              }
+            } else {
+              positionIndent = key === "position" ? indent : -1;
+              if (key === "icon" && /^\d+$/.test(value)) {
+                current.icon = Number(value);
+              } else if (key === "description") {
+                current.label = value;
+              }
+            }
+          }
+        }
+      }
+    }
+    finishMarker();
+    if (!foundMinimap || !foundFlags) {
+      throw new Error("The OTML file has no Minimap.flags section.");
+    }
+    return { markers, skipped };
   }
 
   function movementStatus(speed) {
@@ -318,6 +401,27 @@
         : Math.max(1, Math.min(255, Math.ceil(speeds[index] / 10)));
     }
     return output;
+  }
+
+  function createEmptySector(sectorX, sectorY, z, metadata = {}) {
+    return {
+      ...metadata,
+      name: formatFilename(sectorX, sectorY, z),
+      sectorX,
+      sectorY,
+      z,
+      colors: new Uint8Array(TILE_COUNT),
+      speeds: new Uint8Array(TILE_COUNT).fill(250),
+      otmmFlags: new Uint8Array(TILE_COUNT),
+      otmmColors: new Uint8Array(TILE_COUNT).fill(255),
+      otmmSpeeds: new Uint8Array(TILE_COUNT).fill(10),
+      otmmBlocks: new Set(),
+      markers: [],
+      markerSection: false,
+      markerTrailing: new Uint8Array(),
+      sourceFormat: "otmm",
+      dirty: false
+    };
   }
 
   async function transformDeflate(bytes, mode) {
@@ -374,25 +478,7 @@
       const key = `${sectorX}:${sectorY}:${z}`;
       let sector = sectors.get(key);
       if (!sector) {
-        const name = formatFilename(sectorX, sectorY, z);
-        sector = {
-          ...metadata,
-          name,
-          sectorX,
-          sectorY,
-          z,
-          colors: new Uint8Array(TILE_COUNT),
-          speeds: new Uint8Array(TILE_COUNT).fill(250),
-          otmmFlags: new Uint8Array(TILE_COUNT),
-          otmmColors: new Uint8Array(TILE_COUNT).fill(255),
-          otmmSpeeds: new Uint8Array(TILE_COUNT).fill(10),
-          otmmBlocks: new Set(),
-          markers: [],
-          markerSection: false,
-          markerTrailing: new Uint8Array(),
-          sourceFormat: "otmm",
-          dirty: false
-        };
+        sector = createEmptySector(sectorX, sectorY, z, metadata);
         sectors.set(key, sector);
       }
       sector.otmmBlocks.add(`${Math.floor((blockX % SECTOR_SIZE) / OTMM_BLOCK_SIZE)}:${Math.floor((blockY % SECTOR_SIZE) / OTMM_BLOCK_SIZE)}`);
@@ -551,6 +637,8 @@
     getTile,
     setTile,
     worldToSector,
+    parseOtmlMarkers,
+    createEmptySector,
     movementStatus
   });
 });

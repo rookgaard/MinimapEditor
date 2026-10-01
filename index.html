@@ -21,7 +21,9 @@
     <div class="file-actions">
       <button id="open-directory" class="primary">Open map folder</button>
       <label class="button secondary" for="directory-input">Choose files</label>
-      <input id="directory-input" type="file" accept=".map,.otmm" multiple>
+      <input id="directory-input" type="file" accept=".map,.otmm,.otml" multiple>
+      <label id="config-import-label" class="button secondary" for="config-input" hidden>Import config.otml</label>
+      <input id="config-input" type="file" accept=".otml">
       <button id="save-all" disabled>Save changes</button>
       <button id="export-maps" disabled>Export .map ZIP</button>
       <button id="export-otmm" disabled>Export .otmm</button>
@@ -91,7 +93,7 @@
       <canvas id="map-canvas" tabindex="0" aria-label="Edited minimap"></canvas>
       <div id="empty-state">
         <strong>Open minimap files</strong>
-        <span>Supported formats: .map and .otmm</span>
+        <span>Supported formats: .map, .otmm, and config.otml markers</span>
       </div>
       <div class="canvas-controls">
         <button id="zoom-out" title="Zoom out">−</button>
@@ -119,7 +121,7 @@
         <div class="section-heading">
           <h2>Markers</h2>
         </div>
-        <p class="hint">Markers are read from and written directly to the native .map files.</p>
+        <p class="hint">Markers from .map or config.otml are included in exported .map files. OTMM does not store markers.</p>
         <div id="marker-list" class="marker-list"></div>
       </section>
 

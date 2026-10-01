@@ -23,6 +23,7 @@
     directoryHandle: null,
     otmmHandle: null,
     otmmName: "minimap.otmm",
+    hasOtmm: false,
     folderName: "",
     zoom: 1,
     offsetX: 0,
@@ -392,6 +393,7 @@
     $("#dirty-count").text(dirty);
     $("#save-all, #export-maps, #export-otmm, #apply-fog, #remove-blocked")
       .prop("disabled", state.sectors.size === 0);
+    $("#config-import-label").prop("hidden", !state.hasOtmm);
   }
 
   function log(message, level) {
@@ -441,11 +443,67 @@
     return sector;
   }
 
+  async function importOtmlFile(file, refresh = true) {
+    if (!state.sectors.size) {
+      throw new Error("Open .otmm or .map map data before importing config.otml.");
+    }
+    const { markers, skipped } = Format.parseOtmlMarkers(await file.text());
+    for (const [key, sector] of state.sectors) {
+      sector.markers = sector.markers.filter((marker) => marker.source !== "otml");
+      if (sector.otmlCreated && !sector.markers.length && !sector.dirty) {
+        state.sectors.delete(key);
+      }
+    }
+
+    let imported = 0;
+    let duplicates = 0;
+    let created = 0;
+    let mapped = 0;
+    for (const marker of markers) {
+      const { sectorX, sectorY } = Format.worldToSector(marker.x, marker.y, marker.z);
+      const key = sectorKey(sectorX, sectorY, marker.z);
+      let sector = state.sectors.get(key);
+      if (!sector) {
+        sector = Format.createEmptySector(sectorX, sectorY, marker.z);
+        sector.otmlCreated = true;
+        state.sectors.set(key, sector);
+        created += 1;
+      }
+      if (sector.markers.some((existing) => (
+        existing.x === marker.x && existing.y === marker.y &&
+        existing.icon === marker.icon && existing.label === marker.label
+      ))) {
+        duplicates += 1;
+        continue;
+      }
+      sector.markers.push(marker);
+      sector.markerSection = true;
+      if (sector.sourceFormat === "map") {
+        sector.dirty = true;
+        sector.markerDirty = true;
+      }
+      imported += 1;
+      mapped += Number(marker.otmlIcon > 13);
+    }
+
+    if (refresh) {
+      state.floors = [...new Set([...state.sectors.values()].map((sector) => sector.z))].sort((a, b) => a - b);
+      state.floor = state.floors.includes(state.floor) ? state.floor : (state.floors.includes(7) ? 7 : (state.floors[0] ?? null));
+      populateFloors();
+      renderMarkerList();
+      updateStats();
+      fitMap();
+    }
+    log(`Imported ${imported} markers from ${file.name}. Created ${created} empty sectors. ${mapped} directional icons mapped to flags.${duplicates ? ` ${duplicates} duplicates skipped.` : ""}${skipped ? ` ${skipped} invalid markers skipped.` : ""}`);
+  }
+
   async function loadFiles(entries, folderName, directoryHandle) {
     state.sectors.clear();
     state.directoryHandle = directoryHandle || null;
     state.otmmHandle = null;
     state.otmmName = "minimap.otmm";
+    state.hasOtmm = false;
+    $("#config-import-label").prop("hidden", true);
     state.folderName = folderName || "selected files";
 
     const otmmEntries = entries.filter((entry) => entry.file.name.toLowerCase().endsWith(".otmm"));
@@ -458,6 +516,7 @@
         for (const sector of sectors) {
           state.sectors.set(sectorKey(sector.sectorX, sector.sectorY, sector.z), sector);
         }
+        state.hasOtmm ||= sectors.length > 0;
         if (state.otmmName === "minimap.otmm") {
           state.otmmName = entry.file.name;
         }
@@ -480,6 +539,17 @@
       }
     }
 
+    const configEntry = entries.find((entry) => entry.file.name.toLowerCase() === "config.otml");
+    let configImported = false;
+    if (configEntry) {
+      try {
+        await importOtmlFile(configEntry.file, false);
+        configImported = true;
+      } catch (error) {
+        log(`Could not read ${configEntry.file.name}: ${error.message}`, "error");
+      }
+    }
+
     state.floors = [...new Set([...state.sectors.values()].map((sector) => sector.z))].sort((a, b) => a - b);
     state.floor = state.floors.includes(7) ? 7 : (state.floors[0] ?? null);
     populateFloors();
@@ -489,7 +559,7 @@
 
     if (state.sectors.size) {
       fitMap();
-      log(`Loaded ${state.sectors.size} sectors across ${state.floors.length} floors from ${maps.length} .map and ${otmmEntries.length} .otmm files.`);
+      log(`Loaded ${state.sectors.size} sectors across ${state.floors.length} floors from ${maps.length} .map and ${otmmEntries.length} .otmm files${configImported ? " with config.otml markers" : ""}.`);
     } else {
       log("No files matching the 12312507.map naming format were found.", "error");
     }
@@ -555,6 +625,8 @@
       await writable.write(bytes);
       await writable.close();
       sector.dirty = false;
+      sector.tileDirty = false;
+      sector.markerDirty = false;
       return "saved";
     }
     downloadBlob(bytes, sector.name, "application/octet-stream");
@@ -567,7 +639,7 @@
       for (const sector of dirty.filter((item) => item.sourceFormat === "map")) {
         await saveSector(sector);
       }
-      const dirtyOtmm = dirty.filter((sector) => sector.sourceFormat === "otmm");
+      const dirtyOtmm = dirty.filter((sector) => sector.sourceFormat === "otmm" && sector.tileDirty);
       if (dirtyOtmm.length) {
         const bytes = await createOtmm("Saving OTMM");
         if (state.otmmHandle) {
@@ -577,12 +649,16 @@
         } else {
           downloadBlob(bytes, state.otmmName || "minimap.otmm", "application/octet-stream");
         }
-        for (const sector of dirty.filter((item) => item.sourceFormat === "otmm")) {
-          sector.dirty = false;
+        for (const sector of dirtyOtmm) {
+          sector.tileDirty = false;
+          sector.dirty = sector.markerDirty === true;
         }
       }
       updateStats();
-      log(dirty.length ? "Changes saved." : "No changes to save.");
+      const unsavedMarkers = [...state.sectors.values()].some((sector) => sector.sourceFormat === "otmm" && sector.markerDirty);
+      log(unsavedMarkers
+        ? "OTMM cannot store marker changes. Export .map ZIP to save them."
+        : (dirty.length ? "Changes saved." : "No changes to save."));
     } catch (error) {
       log(`Save failed: ${error.message}`, "error");
     }
@@ -745,6 +821,7 @@
       delete marker.commentBytes;
       delete marker.originalLabel;
       sector.markerSection = true;
+      sector.markerDirty = true;
       sector.dirty = true;
       state.editingMarker = null;
       renderMarkerList();
@@ -767,6 +844,7 @@
       icon: Number($("#marker-icon").val())
     });
     tile.sector.markerSection = true;
+    tile.sector.markerDirty = true;
     tile.sector.dirty = true;
     state.pendingMarker = null;
     renderMarkerList();
@@ -798,6 +876,7 @@
         .on("click", () => {
           sector.markers.splice(index, 1);
           sector.markerSection = true;
+          sector.markerDirty = true;
           sector.dirty = true;
           renderMarkerList();
           updateStats();
@@ -875,8 +954,28 @@
     $("#open-directory").on("click", openDirectory);
     $("#directory-input").on("change", async function () {
       const files = [...this.files];
+      if (files.length && files.every((file) => file.name.toLowerCase().endsWith(".otml"))) {
+        try {
+          await importOtmlFile(files[0]);
+        } catch (error) {
+          log(`Could not import ${files[0].name}: ${error.message}`, "error");
+        }
+        this.value = "";
+        return;
+      }
       const folder = files[0]?.webkitRelativePath?.split("/")[0] || "selected files";
       await loadFiles(files.map((file) => ({ file, handle: null })), folder, null);
+      this.value = "";
+    });
+    $("#config-input").on("change", async function () {
+      const file = this.files[0];
+      if (file) {
+        try {
+          await importOtmlFile(file);
+        } catch (error) {
+          log(`Could not import ${file.name}: ${error.message}`, "error");
+        }
+      }
       this.value = "";
     });
     $("#save-all").on("click", saveAll);
